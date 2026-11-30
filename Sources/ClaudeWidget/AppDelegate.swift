@@ -8,11 +8,12 @@ private final class PinnedWindow: NSWindow {
 }
 
 @MainActor
-class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let store = UsageStore()
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var desktopWindow: NSWindow?
+    private var outsideClickMonitor: Any?
     private var usageSubscription: AnyCancellable?
     private var widgetHeight: CGFloat {
         min(570, max(500, (NSScreen.main?.visibleFrame.height ?? 570) - 24))
@@ -30,6 +31,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         let popup = NSPopover()
         popup.behavior = .transient
+        popup.delegate = self
         popup.contentSize = NSSize(width: 370, height: widgetHeight)
         popup.contentViewController = NSHostingController(rootView: ContentView(store: store, height: widgetHeight))
         popover = popup
@@ -45,9 +47,29 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             popover.performClose(nil)
         } else {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            // Accessory apps aren't active after a status-item click, so a .transient
+            // popover never sees outside clicks. Activate and take key focus.
+            NSApp.activate(ignoringOtherApps: true)
+            popover.contentViewController?.view.window?.makeKey()
+            startOutsideClickMonitor()
             store.refreshAll()
         }
     }
+
+    private func startOutsideClickMonitor() {
+        stopOutsideClickMonitor()
+        // Catches clicks in other apps' windows, which don't always resign our activation.
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            Task { @MainActor in self?.popover?.performClose(nil) }
+        }
+    }
+
+    private func stopOutsideClickMonitor() {
+        if let m = outsideClickMonitor { NSEvent.removeMonitor(m) }
+        outsideClickMonitor = nil
+    }
+
+    func popoverDidClose(_ notification: Notification) { stopOutsideClickMonitor() }
 
     private func setPinned(_ pinned: Bool) {
         if pinned {
