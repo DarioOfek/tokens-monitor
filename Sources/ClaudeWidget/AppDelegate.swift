@@ -1,10 +1,34 @@
 import AppKit
 import Combine
+import ServiceManagement
 import SwiftUI
 
 private final class PinnedWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    // isMovableByWindowBackground doesn't work over a SwiftUI ScrollView, so drag manually.
+    private var dragStart: (mouse: NSPoint, origin: NSPoint)?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            dragStart = (NSEvent.mouseLocation, frame.origin)
+        case .leftMouseDragged:
+            if let s = dragStart {
+                let now = NSEvent.mouseLocation
+                let dx = now.x - s.mouse.x, dy = now.y - s.mouse.y
+                if abs(dx) > 3 || abs(dy) > 3 {
+                    setFrameOrigin(NSPoint(x: s.origin.x + dx, y: s.origin.y + dy))
+                    return
+                }
+            }
+        case .leftMouseUp:
+            dragStart = nil
+        default: break
+        }
+        super.sendEvent(event)
+    }
 }
 
 @MainActor
@@ -36,7 +60,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popup.contentViewController = NSHostingController(rootView: ContentView(store: store, height: widgetHeight))
         popover = popup
 
-        store.onPinChanged = { [weak self] pinned in self?.setPinned(pinned) }
+        if SMAppService.mainApp.status != .enabled {
+            try? SMAppService.mainApp.register()
+        }
+
+        store.onPinChanged = {[weak self] pinned in self?.setPinned(pinned) }
         if store.pinned { setPinned(true) }
         store.refreshAll()
     }
